@@ -1,0 +1,10 @@
+# Credenciais privadas
+secrets.h
+
+# Ficheiros temporarios Arduino
+*.bin
+*.elf
+*.map
+
+# Configuracoes locais
+.vscode/
