@@ -6,9 +6,11 @@
 
 #define DNS_CACHE_SIZE 20
 #define DNS_MAX_PACKET_SIZE 1500
+#define DNS_MAX_TTL_RECORDS 32
 
 struct DNSCacheEntry {
   bool valid;
+
   char domain[254];
   uint16_t queryType;
 
@@ -17,8 +19,10 @@ struct DNSCacheEntry {
 
   unsigned long expiresAt;
 
-  uint32_t originalTTL;
-  uint16_t ttlOffset;
+  // Gestão individual dos TTL
+  uint8_t ttlCount;
+  uint16_t ttlOffsets[DNS_MAX_TTL_RECORDS];
+  uint32_t originalTTLs[DNS_MAX_TTL_RECORDS];
 };
 
 void initDNSCache();
