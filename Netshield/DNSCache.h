@@ -11,9 +11,14 @@ struct DNSCacheEntry {
   bool valid;
   char domain[254];
   uint16_t queryType;
+
   byte response[DNS_MAX_PACKET_SIZE];
   uint16_t responseLength;
+
   unsigned long expiresAt;
+
+  uint32_t originalTTL;
+  uint16_t ttlOffset;
 };
 
 void initDNSCache();
