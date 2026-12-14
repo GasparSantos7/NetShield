@@ -15,6 +15,13 @@ WiFiUDP upstreamUDP;
 byte dnsBuffer[1500];
 byte responseBuffer[1500];
 
+// ===== CONFIGURACAO UPSTREAM =====
+const unsigned long DNS_TIMEOUT = 2500;
+const unsigned long WIFI_RECONNECT_INTERVAL = 5000;
+
+unsigned long lastWiFiReconnectAttempt = 0;
+
+
 // ===== ESTATISTICAS =====
 unsigned long totalQueries = 0;
 unsigned long successfulQueries = 0;
@@ -188,6 +195,50 @@ void setup() {
   Serial.println("A aguardar pedidos...");
 }
 
+bool validateDNSResponse(
+  byte* query,
+  int queryLength,
+  byte* response,
+  int responseLength,
+  int questionEnd
+) {
+  // Tamanho minimo
+  if (responseLength < 12) return false;
+
+  // Tem de ser uma resposta DNS
+  if (!(response[2] & 0x80)) return false;
+
+  // O opcode tem de corresponder ao pedido
+  if ((response[2] & 0x78) != (query[2] & 0x78)) {
+    return false;
+  }
+
+  // Tem de existir exatamente uma pergunta
+  uint16_t questionCount =
+    (response[4] << 8) | response[5];
+
+  if (questionCount != 1) return false;
+
+  // O identificador da transacao tem de corresponder
+  if (response[0] != query[0] ||
+      response[1] != query[1]) {
+    return false;
+  }
+
+  // A resposta tem de conter a pergunta original
+  if (responseLength < questionEnd) return false;
+
+  // Comparar nome, tipo e classe da pergunta
+  if (memcmp(
+    response + 12,
+    query + 12,
+    questionEnd - 12
+  ) != 0) {
+    return false;
+  }
+
+  return true;
+}
 // ===== PROCESSAR DNS =====
 void processDNS() {
   int packetSize = dnsUDP.parsePacket();
@@ -303,7 +354,8 @@ void processDNS() {
   unsigned long startTime = millis();
   int responseSize = 0;
 
-  while (millis() - startTime < 1500) {
+  while (millis() - startTime < DNS_TIMEOUT) {
+
 
     int available = upstreamUDP.parsePacket();
 
@@ -335,18 +387,19 @@ void processDNS() {
     }
 
     // Validar identificador da transacao
-    if (responseBuffer[0] != dnsBuffer[0] ||
-        responseBuffer[1] != dnsBuffer[1]) {
-      continue;
-    }
+    if (!validateDNSResponse(
+    dnsBuffer,
+    len,
+    responseBuffer,
+    received,
+    questionEnd
+    )) {
+  Serial.println("DNS: Resposta recebida, mas invalida");
+  continue;
+}
 
-    // Confirmar que e uma resposta DNS
-    if (!(responseBuffer[2] & 0x80)) {
-      continue;
-    }
-
-    responseSize = received;
-    break;
+responseSize = received;
+break;
   }
 
   // ===== DEVOLVER RESPOSTA =====
@@ -387,9 +440,20 @@ void processDNS() {
 
 // ===== LOOP =====
 void loop() {
+
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Wi-Fi desligado!");
-    delay(1000);
+
+    if (millis() - lastWiFiReconnectAttempt >=
+        WIFI_RECONNECT_INTERVAL) {
+
+      lastWiFiReconnectAttempt = millis();
+
+      Serial.println("Wi-Fi desligado. A tentar reconectar...");
+
+      WiFi.disconnect();
+      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    }
+
     return;
   }
 
