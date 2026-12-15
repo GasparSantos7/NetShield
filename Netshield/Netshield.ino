@@ -1,4 +1,3 @@
-
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <string.h>
@@ -168,30 +167,55 @@ bool sendNXDOMAIN(
 
 bool validateDNSResponse(
   byte* query,
+  int queryLength,
   byte* response,
   int responseLength,
   int questionEnd
 ) {
-  if (responseLength < 12) return false;
+  // Validar tamanhos dos pacotes
+  if (queryLength < 12 || responseLength < 12) {
+    return false;
+  }
 
-  // QR tem de estar ativo
+  // Garantir que a pergunta cabe nos dois pacotes
+  if (
+    questionEnd < 17 ||
+    questionEnd > queryLength ||
+    questionEnd > responseLength
+  ) {
+    return false;
+  }
+
+  // O pedido original nao pode ser uma resposta
+  if (query[2] & 0x80) return false;
+
+  // O pedido original tem de conter exatamente uma pergunta
+  uint16_t queryCount =
+    (query[4] << 8) | query[5];
+
+  if (queryCount != 1) return false;
+
+  // QR tem de estar ativo na resposta
   if (!(response[2] & 0x80)) return false;
 
   // Rejeitar respostas truncadas
   if (response[2] & 0x02) return false;
 
-  // Comparar opcode
+  // O bit reservado Z tem de estar a zero
+  if (response[3] & 0x40) return false;
+
+  // Comparar Opcode
   if ((response[2] & 0x78) != (query[2] & 0x78)) {
     return false;
   }
 
-  // Uma pergunta
-  uint16_t questionCount =
+  // A resposta tem de conter exatamente uma pergunta
+  uint16_t responseCount =
     (response[4] << 8) | response[5];
 
-  if (questionCount != 1) return false;
+  if (responseCount != 1) return false;
 
-  // Transaction ID
+  // Comparar Transaction ID
   if (
     response[0] != query[0] ||
     response[1] != query[1]
@@ -199,9 +223,7 @@ bool validateDNSResponse(
     return false;
   }
 
-  // Pergunta original
-  if (responseLength < questionEnd) return false;
-
+  // Comparar QNAME + QTYPE + QCLASS
   if (
     memcmp(
       response + 12,
@@ -507,6 +529,7 @@ void processDNS() {
     if (
       !validateDNSResponse(
         dnsBuffer,
+        len,
         responseBuffer,
         received,
         questionEnd
