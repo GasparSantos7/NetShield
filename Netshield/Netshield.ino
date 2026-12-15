@@ -56,6 +56,7 @@ const char* getDnsType(uint16_t type) {
 
 // ===== PARSER DNS =====
 
+
 bool parseDNSQuery(
   byte* packet,
   int length,
@@ -64,8 +65,22 @@ bool parseDNSQuery(
   uint16_t* queryType,
   int* questionEnd
 ) {
-  if (length < 17) return false;
+  // Validar tamanho mínimo
+  if (
+    packet == NULL ||
+    domain == NULL ||
+    queryType == NULL ||
+    questionEnd == NULL ||
+    length < 17 ||
+    domainSize < 2
+  ) {
+    return false;
+  }
 
+  // Confirmar que é um pedido DNS
+  if (packet[2] & 0x80) return false;
+
+  // Apenas um pedido DNS
   uint16_t questionCount =
     (packet[4] << 8) | packet[5];
 
@@ -74,15 +89,24 @@ bool parseDNSQuery(
   int pos = 12;
   size_t domainLength = 0;
   int expandedLength = 1;
+  bool nameTerminated = false;
 
   while (pos < length) {
+
     byte labelLength = packet[pos++];
 
-    if (labelLength == 0) break;
+    // Fim do nome DNS
+    if (labelLength == 0) {
+      nameTerminated = true;
+      break;
+    }
 
-    // Pedidos com compression pointers nao suportados
-    if ((labelLength & 0xC0) != 0) return false;
+    // Rejeitar compression pointers
+    if ((labelLength & 0xC0) != 0) {
+      return false;
+    }
 
+    // Validar comprimento da label
     if (
       labelLength > 63 ||
       pos + labelLength > length
@@ -92,30 +116,58 @@ bool parseDNSQuery(
 
     expandedLength += 1 + labelLength;
 
-    if (expandedLength > 255) return false;
+    if (expandedLength > 255) {
+      return false;
+    }
 
+    // Separador entre labels
     if (domainLength > 0) {
-      if (domainLength + 1 >= domainSize) return false;
+      if (domainLength + 1 >= domainSize) {
+        return false;
+      }
+
       domain[domainLength++] = '.';
     }
 
+    // Validar espaço disponível
     if (domainLength + labelLength >= domainSize) {
       return false;
     }
 
+    // Copiar label
     for (int i = 0; i < labelLength; i++) {
-      domain[domainLength++] = (char)packet[pos++];
+      domain[domainLength++] =
+        (char)packet[pos++];
     }
   }
 
-  if (pos + 4 > length || domainLength == 0) {
+  // Exigir terminador e domínio válido
+  if (
+    !nameTerminated ||
+    domainLength == 0
+  ) {
     return false;
   }
 
   domain[domainLength] = '\0';
 
+  // Verificar se existem QTYPE e QCLASS
+  if (pos + 4 > length) {
+    return false;
+  }
+
   *queryType =
-    (packet[pos] << 8) | packet[pos + 1];
+    ((uint16_t)packet[pos] << 8) |
+    packet[pos + 1];
+
+  uint16_t queryClass =
+    ((uint16_t)packet[pos + 2] << 8) |
+    packet[pos + 3];
+
+  // Apenas classe IN (Internet)
+  if (queryClass != 1) {
+    return false;
+  }
 
   *questionEnd = pos + 4;
 
