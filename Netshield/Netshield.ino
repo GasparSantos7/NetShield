@@ -1,3 +1,4 @@
+
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <string.h>
@@ -72,12 +73,14 @@ bool parseDNSQuery(
 
   int pos = 12;
   size_t domainLength = 0;
+  int expandedLength = 1;
 
   while (pos < length) {
     byte labelLength = packet[pos++];
 
     if (labelLength == 0) break;
 
+    // Pedidos com compression pointers nao suportados
     if ((labelLength & 0xC0) != 0) return false;
 
     if (
@@ -86,6 +89,10 @@ bool parseDNSQuery(
     ) {
       return false;
     }
+
+    expandedLength += 1 + labelLength;
+
+    if (expandedLength > 255) return false;
 
     if (domainLength > 0) {
       if (domainLength + 1 >= domainSize) return false;
@@ -163,6 +170,193 @@ bool sendNXDOMAIN(
   return dnsUDP.endPacket() == 1;
 }
 
+// ===== PERCORRER NOME DNS =====
+
+bool skipDNSName(
+  byte* packet,
+  int packetLength,
+  int* position
+) {
+  int pos = *position;
+  int nextPosition = -1;
+
+  int expandedLength = 1;
+  int steps = 0;
+
+  while (true) {
+
+    if (pos < 0 || pos >= packetLength) {
+      return false;
+    }
+
+    if (++steps > 128) {
+      return false;
+    }
+
+    byte labelLength = packet[pos];
+
+    // Fim do nome
+    if (labelLength == 0) {
+
+      if (nextPosition == -1) {
+        nextPosition = pos + 1;
+      }
+
+      *position = nextPosition;
+
+      return true;
+    }
+
+    // Compression pointer
+    if ((labelLength & 0xC0) == 0xC0) {
+
+      if (pos + 1 >= packetLength) {
+        return false;
+      }
+
+      uint16_t pointer =
+        ((labelLength & 0x3F) << 8) |
+        packet[pos + 1];
+
+      // Ponteiro para posicao anterior
+      if (
+        pointer < 12 ||
+        pointer >= pos ||
+        pointer >= packetLength
+      ) {
+        return false;
+      }
+
+      // Guardar posicao depois do ponteiro
+      if (nextPosition == -1) {
+        nextPosition = pos + 2;
+      }
+
+      pos = pointer;
+
+      continue;
+    }
+
+    // Bits superiores invalidos
+    if (labelLength & 0xC0) {
+      return false;
+    }
+
+    if (labelLength > 63) {
+      return false;
+    }
+
+    // Verificar limites do label
+    if (pos + 1 + labelLength > packetLength) {
+      return false;
+    }
+
+    expandedLength += 1 + labelLength;
+
+    // Nome DNS maximo: 255 bytes
+    if (expandedLength > 255) {
+      return false;
+    }
+
+    pos += 1 + labelLength;
+  }
+}
+
+// ===== VALIDAR ESTRUTURA DOS REGISTOS DNS =====
+
+bool validateDNSRecords(
+  byte* response,
+  int responseLength,
+  int questionEnd
+) {
+  if (
+    responseLength < 12 ||
+    questionEnd < 17 ||
+    questionEnd > responseLength
+  ) {
+    return false;
+  }
+
+  // Ler quantidade de registos
+
+  uint16_t answerCount =
+    (response[6] << 8) | response[7];
+
+  uint16_t authorityCount =
+    (response[8] << 8) | response[9];
+
+  uint16_t additionalCount =
+    (response[10] << 8) | response[11];
+
+  uint32_t totalRecords =
+    (uint32_t)answerCount +
+    (uint32_t)authorityCount +
+    (uint32_t)additionalCount;
+
+  int pos = questionEnd;
+
+  // Cada registo precisa de pelo menos:
+  // 1 byte de nome + 10 bytes de campos fixos
+
+  if (
+    totalRecords >
+    (uint32_t)(responseLength - pos) / 11
+  ) {
+    return false;
+  }
+
+  // Percorrer todos os registos
+
+  for (uint32_t i = 0; i < totalRecords; i++) {
+
+    // Validar nome do registo
+
+    if (
+      !skipDNSName(
+        response,
+        responseLength,
+        &pos
+      )
+    ) {
+      return false;
+    }
+
+    // TYPE + CLASS + TTL + RDLENGTH
+    // Total: 10 bytes
+
+    if (pos > responseLength - 10) {
+      return false;
+    }
+
+    // Ler RDLENGTH
+
+    uint16_t dataLength =
+      (response[pos + 8] << 8) |
+      response[pos + 9];
+
+    pos += 10;
+
+    // Confirmar que RDATA cabe no pacote
+
+    if (
+      dataLength >
+      responseLength - pos
+    ) {
+      return false;
+    }
+
+    pos += dataLength;
+  }
+
+  // O pacote deve terminar depois do ultimo registo
+
+  if (pos != responseLength) {
+    return false;
+  }
+
+  return true;
+}
+
 // ===== VALIDAR RESPOSTA DNS =====
 
 bool validateDNSResponse(
@@ -172,12 +366,12 @@ bool validateDNSResponse(
   int responseLength,
   int questionEnd
 ) {
-  // Validar tamanhos dos pacotes
+  // Validar tamanhos
   if (queryLength < 12 || responseLength < 12) {
     return false;
   }
 
-  // Garantir que a pergunta cabe nos dois pacotes
+  // Verificar limites da pergunta
   if (
     questionEnd < 17 ||
     questionEnd > queryLength ||
@@ -189,13 +383,13 @@ bool validateDNSResponse(
   // O pedido original nao pode ser uma resposta
   if (query[2] & 0x80) return false;
 
-  // O pedido original tem de conter exatamente uma pergunta
+  // O pedido original tem de conter uma pergunta
   uint16_t queryCount =
     (query[4] << 8) | query[5];
 
   if (queryCount != 1) return false;
 
-  // QR tem de estar ativo na resposta
+  // QR tem de estar ativo
   if (!(response[2] & 0x80)) return false;
 
   // Rejeitar respostas truncadas
@@ -303,6 +497,7 @@ void setup() {
   Serial.println("Upstream DNS: 1.1.1.1");
   Serial.println("DNS Filter ativo!");
   Serial.println("DNS Cache ativa!");
+  Serial.println("Validacao DNS ativa!");
   Serial.println("A aguardar pedidos...");
 }
 
@@ -516,7 +711,8 @@ void processDNS() {
       sizeof(responseBuffer)
     );
 
-    // Validar origem
+    // ===== VALIDAR ORIGEM =====
+
     if (
       responseIP != DNS_UPSTREAM ||
       responsePort != DNS_PORT ||
@@ -525,7 +721,8 @@ void processDNS() {
       continue;
     }
 
-    // Validar resposta DNS
+    // ===== VALIDAR CABECALHO E PERGUNTA =====
+
     if (
       !validateDNSResponse(
         dnsBuffer,
@@ -535,7 +732,21 @@ void processDNS() {
         questionEnd
       )
     ) {
-      Serial.println("DNS: Resposta recebida, mas invalida");
+      Serial.println("DNS: Cabecalho ou pergunta invalida");
+
+      continue;
+    }
+
+    // ===== VALIDAR ESTRUTURA DOS REGISTOS =====
+
+    if (
+      !validateDNSRecords(
+        responseBuffer,
+        received,
+        questionEnd
+      )
+    ) {
+      Serial.println("DNS: Estrutura dos registos invalida");
 
       continue;
     }
