@@ -44,7 +44,7 @@ static void writeUint32(byte* data, uint16_t pos, uint32_t value) {
   data[pos + 3] = value & 0xFF;
 }
 
-// Salta um nome DNS, incluindo nomes comprimidos.
+// Salta um nome DNS, incluindo pointers de compressao.
 static bool skipDNSName(
   const byte* packet,
   uint16_t packetLength,
@@ -115,13 +115,18 @@ bool getCachedResponse(
   unsigned long now = millis();
 
   for (int i = 0; i < DNS_CACHE_SIZE; i++) {
+
     if (!cache[i].valid) continue;
 
-    unsigned long elapsed =
-      now - (cache[i].expiresAt - cache[i].originalTTLs[0] * 1000UL);
+    // Subtracao unsigned: segura perante rollover de millis().
+    unsigned long elapsed = now - cache[i].insertedAt;
 
-    // A expiracao global e verificada separadamente.
-    if ((long)(cache[i].expiresAt - now) <= 0) {
+    unsigned long elapsedSeconds = elapsed / 1000UL;
+
+    unsigned long lifetime =
+      (unsigned long)cache[i].minimumTTL * 1000UL;
+
+    if (elapsed >= lifetime) {
       cache[i].valid = false;
       continue;
     }
@@ -133,28 +138,25 @@ bool getCachedResponse(
       continue;
     }
 
-    // Copiar resposta original
     memcpy(
       response,
       cache[i].response,
       cache[i].responseLength
     );
 
-    uint32_t elapsedSeconds = elapsed / 1000UL;
-
-    // Atualizar TTL de cada registo
+    // Atualizar cada TTL individualmente.
     for (int j = 0; j < cache[i].ttlCount; j++) {
-      uint32_t originalTTL = cache[i].originalTTLs[j];
 
-      uint32_t remainingTTL =
-        originalTTL > elapsedSeconds
-          ? originalTTL - elapsedSeconds
-          : 0;
+      uint32_t originalTTL =
+        cache[i].originalTTLs[j];
 
-      if (remainingTTL == 0) {
+      if (elapsedSeconds >= originalTTL) {
         cache[i].valid = false;
         return false;
       }
+
+      uint32_t remainingTTL =
+        originalTTL - elapsedSeconds;
 
       writeUint32(
         response,
@@ -167,11 +169,11 @@ bool getCachedResponse(
 
     Serial.print("[DNS CACHE] HIT: ");
     Serial.print(domain);
-    Serial.print(" | Registos: ");
+    Serial.print(" | Registos TTL: ");
     Serial.print(cache[i].ttlCount);
-    Serial.print(" | TTL restante minimo: ");
+    Serial.print(" | TTL minimo restante: ");
     Serial.print(
-      (cache[i].expiresAt - now) / 1000UL
+      cache[i].minimumTTL - elapsedSeconds
     );
     Serial.println(" segundos");
 
@@ -201,13 +203,13 @@ void addCachedResponse(
     return;
   }
 
-  // QR = 1: resposta DNS
+  // QR tem de indicar resposta.
   if ((response[2] & 0x80) == 0) return;
 
-  // TC = 1: resposta truncada
+  // Nao guardar respostas truncadas.
   if ((response[2] & 0x02) != 0) return;
 
-  // Apenas NOERROR
+  // Apenas NOERROR.
   if ((response[3] & 0x0F) != 0) return;
 
   uint16_t questionCount = readUint16(response, 4);
@@ -220,7 +222,7 @@ void addCachedResponse(
   uint16_t pos = 12;
 
   // ========================================
-  // ANALISAR QUESTION
+  // QUESTION
   // ========================================
 
   if (!skipDNSName(response, responseLength, &pos)) return;
@@ -240,21 +242,23 @@ void addCachedResponse(
   pos += 4;
 
   // ========================================
-  // ANALISAR TODOS OS REGISTOS
+  // REGISTOS DNS
   // ========================================
 
-  uint16_t totalRecords =
-    answerCount + authorityCount + additionalCount;
+  uint32_t minTTL = 0xFFFFFFFF;
 
   uint16_t ttlOffsets[DNS_MAX_TTL_RECORDS];
   uint32_t originalTTLs[DNS_MAX_TTL_RECORDS];
 
   uint8_t ttlCount = 0;
-  uint32_t minTTL = 0xFFFFFFFF;
 
-  for (uint16_t i = 0; i < totalRecords; i++) {
+  uint32_t totalRecords =
+    (uint32_t)answerCount +
+    authorityCount +
+    additionalCount;
 
-    // NAME
+  for (uint32_t i = 0; i < totalRecords; i++) {
+
     if (!skipDNSName(response, responseLength, &pos)) {
       return;
     }
@@ -273,11 +277,11 @@ void addCachedResponse(
 
     if (pos + dataLength > responseLength) return;
 
-    // OPT (EDNS) nao tem um TTL convencional.
-    if (recordType != 41 && recordClass == 1) {
+    // Registos IN normais. OPT (type 41) e especial.
+    if (recordClass == 1 && recordType != 41) {
 
       if (ttlCount >= DNS_MAX_TTL_RECORDS) {
-        Serial.println("[DNS CACHE] REJEITADO: LIMITE DE TTL");
+        Serial.println("[DNS CACHE] REJEITADO: LIMITE DE REGISTOS");
         return;
       }
 
@@ -288,7 +292,6 @@ void addCachedResponse(
 
       ttlOffsets[ttlCount] = ttlPosition;
       originalTTLs[ttlCount] = ttl;
-
       ttlCount++;
 
       if (ttl < minTTL) {
@@ -301,37 +304,42 @@ void addCachedResponse(
 
   if (ttlCount == 0 || minTTL == 0xFFFFFFFF) return;
 
-  // Limite maximo de 24 horas
-  if (minTTL > 86400UL) minTTL = 86400UL;
+  // Limite de armazenamento de 24 horas.
+  uint32_t effectiveTTL = minTTL;
 
-  unsigned long ttlMilliseconds =
-    (unsigned long)minTTL * 1000UL;
+  if (effectiveTTL > 86400UL) {
+    effectiveTTL = 86400UL;
+  }
 
   // ========================================
   // ESCOLHER ENTRADA
   // ========================================
 
-  int selected = -1;
   unsigned long now = millis();
+  int selected = -1;
 
   for (int i = 0; i < DNS_CACHE_SIZE; i++) {
+
     if (
       !cache[i].valid ||
-      (long)(cache[i].expiresAt - now) <= 0
+      (unsigned long)(now - cache[i].insertedAt) >=
+      (unsigned long)cache[i].minimumTTL * 1000UL
     ) {
       selected = i;
       break;
     }
   }
 
-  // Substituir entrada com expiracao mais proxima
+  // Substituir entrada mais antiga se estiver cheio.
   if (selected == -1) {
+
     selected = 0;
 
     for (int i = 1; i < DNS_CACHE_SIZE; i++) {
+
       if (
-        (long)(cache[i].expiresAt -
-        cache[selected].expiresAt) < 0
+        (unsigned long)(now - cache[i].insertedAt) >
+        (unsigned long)(now - cache[selected].insertedAt)
       ) {
         selected = i;
       }
@@ -364,6 +372,12 @@ void addCachedResponse(
 
   cache[selected].responseLength = responseLength;
 
+  cache[selected].insertedAt = now;
+  cache[selected].minimumTTL = effectiveTTL;
+
+  cache[selected].expiresAt =
+    now + (unsigned long)effectiveTTL * 1000UL;
+
   cache[selected].ttlCount = ttlCount;
 
   for (int i = 0; i < ttlCount; i++) {
@@ -371,15 +385,13 @@ void addCachedResponse(
     cache[selected].originalTTLs[i] = originalTTLs[i];
   }
 
-  cache[selected].expiresAt = now + ttlMilliseconds;
-
   cache[selected].valid = true;
 
   Serial.print("[DNS CACHE] ARMAZENADO: ");
   Serial.print(domain);
-  Serial.print(" | Registos TTL: ");
+  Serial.print(" | Registos: ");
   Serial.print(ttlCount);
   Serial.print(" | TTL minimo: ");
-  Serial.print(minTTL);
+  Serial.print(effectiveTTL);
   Serial.println(" segundos");
 }

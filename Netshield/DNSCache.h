@@ -18,6 +18,8 @@ struct DNSCacheEntry {
   uint16_t responseLength;
 
   unsigned long expiresAt;
+  unsigned long insertedAt;
+  uint32_t minimumTTL;
 
   // Gestão individual dos TTL
   uint8_t ttlCount;
