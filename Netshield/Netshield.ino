@@ -595,6 +595,7 @@ bool validateDNSResponse(
 
 void connectWiFi() {
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   Serial.print("A ligar ao Wi-Fi");
@@ -988,25 +989,9 @@ responseBuffer[3] = responseFlags & 0xFF;
 
 void loop() {
 
-  if (WiFi.status() != WL_CONNECTED) {
-
-    if (
-    millis() - lastWiFiReconnectAttempt >=
-    WIFI_RECONNECT_INTERVAL
-    ) {
-
-    lastWiFiReconnectAttempt = millis();
-
-    Serial.println("Wi-Fi desligado. A tentar reconectar...");
-
-    WiFi.disconnect(false, false);
-    delay(100);
-
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    }
-
-  return;
-}
+    if (WiFi.status() != WL_CONNECTED) {
+    return;
+  }
 
   processDNS();
 }

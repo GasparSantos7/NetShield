@@ -9,6 +9,8 @@ static DNSCacheEntry cache[DNS_CACHE_SIZE];
 // ==========================================
 
 static bool equalsIgnoreCase(const char* a, const char* b) {
+  if (a == nullptr || b == nullptr) return false;
+
   while (*a && *b) {
     char ca = *a;
     char cb = *b;
@@ -44,41 +46,124 @@ static void writeUint32(byte* data, uint16_t pos, uint32_t value) {
   data[pos + 3] = value & 0xFF;
 }
 
-// Salta um nome DNS, incluindo pointers de compressao.
-static bool skipDNSName(
+// ==========================================
+// VALIDAR E PERCORRER NOME DNS
+// ==========================================
+
+static bool readDNSName(
   const byte* packet,
   uint16_t packetLength,
-  uint16_t* position
+  uint16_t* position,
+  char* domain,
+  size_t domainSize
 ) {
-  while (*position < packetLength) {
-    byte label = packet[(*position)++];
+  if (
+    packet == nullptr ||
+    position == nullptr ||
+    domain == nullptr ||
+    domainSize < 2 ||
+    *position >= packetLength
+  ) {
+    return false;
+  }
 
-    if (label == 0) return true;
+  uint16_t cursor = *position;
+  uint16_t nextPosition = 0;
 
+  size_t domainLength = 0;
+  uint16_t expandedLength = 1;
+
+  bool jumped = false;
+  bool terminated = false;
+
+  int steps = 0;
+
+  while (cursor < packetLength) {
+
+    if (++steps > 128) return false;
+
+    byte label = packet[cursor];
+
+    // Fim do nome
+    if (label == 0) {
+
+      if (!jumped) {
+        nextPosition = cursor + 1;
+      }
+
+      terminated = true;
+      break;
+    }
+
+    // Compression pointer
     if ((label & 0xC0) == 0xC0) {
-      if (*position >= packetLength) return false;
+
+      if (cursor + 1 >= packetLength) return false;
 
       uint16_t pointer =
         ((uint16_t)(label & 0x3F) << 8) |
-        packet[*position];
+        packet[cursor + 1];
 
-      (*position)++;
+      // Apenas ponteiros para posições anteriores
+      if (pointer < 12 || pointer >= cursor) {
+        return false;
+      }
 
-      return pointer < packetLength;
+      if (!jumped) {
+        nextPosition = cursor + 2;
+        jumped = true;
+      }
+
+      cursor = pointer;
+      continue;
     }
 
-    if ((label & 0xC0) != 0 || label > 63) {
+    // Bits superiores inválidos
+    if ((label & 0xC0) != 0) return false;
+
+    if (label > 63) return false;
+
+    if (cursor + 1 + label > packetLength) {
       return false;
     }
 
-    if (*position + label > packetLength) {
+    expandedLength += 1 + label;
+
+    if (expandedLength > 255) return false;
+
+    if (domainLength > 0) {
+      if (domainLength + 1 >= domainSize) {
+        return false;
+      }
+
+      domain[domainLength++] = '.';
+    }
+
+    if (domainLength + label >= domainSize) {
       return false;
     }
 
-    *position += label;
+    for (int i = 0; i < label; i++) {
+
+      byte character = packet[cursor + 1 + i];
+
+      // Evitar caracteres nulos dentro do domínio
+      if (character == 0) return false;
+
+      domain[domainLength++] = (char)character;
+    }
+
+    cursor += 1 + label;
   }
 
-  return false;
+  if (!terminated || domainLength == 0) {
+    return false;
+  }
+
+  domain[domainLength] = '\0';
+  *position = nextPosition;
+
+  return true;
 }
 
 // ==========================================
@@ -86,6 +171,7 @@ static bool skipDNSName(
 // ==========================================
 
 void initDNSCache() {
+
   for (int i = 0; i < DNS_CACHE_SIZE; i++) {
     cache[i].valid = false;
     cache[i].ttlCount = 0;
@@ -118,10 +204,11 @@ bool getCachedResponse(
 
     if (!cache[i].valid) continue;
 
-    // Subtracao unsigned: segura perante rollover de millis().
-    unsigned long elapsed = now - cache[i].insertedAt;
+    unsigned long elapsed =
+      now - cache[i].insertedAt;
 
-    unsigned long elapsedSeconds = elapsed / 1000UL;
+    unsigned long elapsedSeconds =
+      elapsed / 1000UL;
 
     unsigned long lifetime =
       (unsigned long)cache[i].minimumTTL * 1000UL;
@@ -144,7 +231,7 @@ bool getCachedResponse(
       cache[i].responseLength
     );
 
-    // Atualizar cada TTL individualmente.
+    // Atualizar TTL individualmente
     for (int j = 0; j < cache[i].ttlCount; j++) {
 
       uint32_t originalTTL =
@@ -169,12 +256,15 @@ bool getCachedResponse(
 
     Serial.print("[DNS CACHE] HIT: ");
     Serial.print(domain);
+
     Serial.print(" | Registos TTL: ");
     Serial.print(cache[i].ttlCount);
+
     Serial.print(" | TTL minimo restante: ");
     Serial.print(
       cache[i].minimumTTL - elapsedSeconds
     );
+
     Serial.println(" segundos");
 
     return true;
@@ -198,18 +288,19 @@ void addCachedResponse(
     response == nullptr ||
     responseLength < 12 ||
     responseLength > DNS_MAX_PACKET_SIZE ||
+    strlen(domain) == 0 ||
     strlen(domain) >= sizeof(cache[0].domain)
   ) {
     return;
   }
 
-  // QR tem de indicar resposta.
+  // QR tem de indicar resposta
   if ((response[2] & 0x80) == 0) return;
 
-  // Nao guardar respostas truncadas.
+  // Rejeitar respostas truncadas
   if ((response[2] & 0x02) != 0) return;
 
-  // Apenas NOERROR.
+  // Apenas NOERROR
   if ((response[3] & 0x0F) != 0) return;
 
   uint16_t questionCount = readUint16(response, 4);
@@ -222,27 +313,42 @@ void addCachedResponse(
   uint16_t pos = 12;
 
   // ========================================
-  // QUESTION
+  // VALIDAR QUESTION
   // ========================================
 
-  if (!skipDNSName(response, responseLength, &pos)) return;
+  char responseDomain[254];
 
-  if (pos + 4 > responseLength) return;
+  if (!readDNSName(
+    response,
+    responseLength,
+    &pos,
+    responseDomain,
+    sizeof(responseDomain)
+  )) {
+    return;
+  }
 
-  uint16_t responseQueryType = readUint16(response, pos);
-  uint16_t responseQueryClass = readUint16(response, pos + 2);
+  if (pos > responseLength - 4) return;
+
+  uint16_t responseQueryType =
+    readUint16(response, pos);
+
+  uint16_t responseQueryClass =
+    readUint16(response, pos + 2);
 
   if (
     responseQueryType != queryType ||
-    responseQueryClass != 1
+    responseQueryClass != 1 ||
+    !equalsIgnoreCase(responseDomain, domain)
   ) {
+    Serial.println("[DNS CACHE] REJEITADO: QUESTION INVALIDA");
     return;
   }
 
   pos += 4;
 
   // ========================================
-  // REGISTOS DNS
+  // VALIDAR REGISTOS DNS
   // ========================================
 
   uint32_t minTTL = 0xFFFFFFFF;
@@ -254,30 +360,46 @@ void addCachedResponse(
 
   uint32_t totalRecords =
     (uint32_t)answerCount +
-    authorityCount +
-    additionalCount;
+    (uint32_t)authorityCount +
+    (uint32_t)additionalCount;
 
   for (uint32_t i = 0; i < totalRecords; i++) {
 
-    if (!skipDNSName(response, responseLength, &pos)) {
+    char recordDomain[254];
+
+    if (!readDNSName(
+      response,
+      responseLength,
+      &pos,
+      recordDomain,
+      sizeof(recordDomain)
+    )) {
       return;
     }
 
-    if (pos + 10 > responseLength) return;
+    if (pos > responseLength - 10) return;
 
-    uint16_t recordType = readUint16(response, pos);
-    uint16_t recordClass = readUint16(response, pos + 2);
+    uint16_t recordType =
+      readUint16(response, pos);
+
+    uint16_t recordClass =
+      readUint16(response, pos + 2);
 
     uint16_t ttlPosition = pos + 4;
-    uint32_t ttl = readUint32(response, ttlPosition);
 
-    uint16_t dataLength = readUint16(response, pos + 8);
+    uint32_t ttl =
+      readUint32(response, ttlPosition);
+
+    uint16_t dataLength =
+      readUint16(response, pos + 8);
 
     pos += 10;
 
-    if (pos + dataLength > responseLength) return;
+    if (dataLength > responseLength - pos) {
+      return;
+    }
 
-    // Registos IN normais. OPT (type 41) e especial.
+    // Registos IN normais. OPT e especial.
     if (recordClass == 1 && recordType != 41) {
 
       if (ttlCount >= DNS_MAX_TTL_RECORDS) {
@@ -292,6 +414,7 @@ void addCachedResponse(
 
       ttlOffsets[ttlCount] = ttlPosition;
       originalTTLs[ttlCount] = ttl;
+
       ttlCount++;
 
       if (ttl < minTTL) {
@@ -302,9 +425,14 @@ void addCachedResponse(
     pos += dataLength;
   }
 
-  if (ttlCount == 0 || minTTL == 0xFFFFFFFF) return;
+  // Não aceitar bytes extra
+  if (pos != responseLength) return;
 
-  // Limite de armazenamento de 24 horas.
+  if (ttlCount == 0 || minTTL == 0xFFFFFFFF) {
+    return;
+  }
+
+  // Limite de armazenamento de 24 horas
   uint32_t effectiveTTL = minTTL;
 
   if (effectiveTTL > 86400UL) {
@@ -316,6 +444,7 @@ void addCachedResponse(
   // ========================================
 
   unsigned long now = millis();
+
   int selected = -1;
 
   for (int i = 0; i < DNS_CACHE_SIZE; i++) {
@@ -330,7 +459,7 @@ void addCachedResponse(
     }
   }
 
-  // Substituir entrada mais antiga se estiver cheio.
+  // Substituir entrada mais antiga se estiver cheio
   if (selected == -1) {
 
     selected = 0;
@@ -381,17 +510,23 @@ void addCachedResponse(
   cache[selected].ttlCount = ttlCount;
 
   for (int i = 0; i < ttlCount; i++) {
+
     cache[selected].ttlOffsets[i] = ttlOffsets[i];
-    cache[selected].originalTTLs[i] = originalTTLs[i];
+
+    cache[selected].originalTTLs[i] =
+      originalTTLs[i];
   }
 
   cache[selected].valid = true;
 
   Serial.print("[DNS CACHE] ARMAZENADO: ");
   Serial.print(domain);
+
   Serial.print(" | Registos: ");
   Serial.print(ttlCount);
+
   Serial.print(" | TTL minimo: ");
   Serial.print(effectiveTTL);
+
   Serial.println(" segundos");
 }
