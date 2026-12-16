@@ -56,7 +56,6 @@ const char* getDnsType(uint16_t type) {
 
 // ===== PARSER DNS =====
 
-
 bool parseDNSQuery(
   byte* packet,
   int length,
@@ -65,7 +64,6 @@ bool parseDNSQuery(
   uint16_t* queryType,
   int* questionEnd
 ) {
-  // Validar tamanho mínimo
   if (
     packet == NULL ||
     domain == NULL ||
@@ -77,12 +75,12 @@ bool parseDNSQuery(
     return false;
   }
 
-  // Confirmar que é um pedido DNS
+  // Confirmar que e um pedido DNS
   if (packet[2] & 0x80) return false;
 
   // Apenas um pedido DNS
   uint16_t questionCount =
-    (packet[4] << 8) | packet[5];
+    ((uint16_t)packet[4] << 8) | packet[5];
 
   if (questionCount != 1) return false;
 
@@ -95,7 +93,6 @@ bool parseDNSQuery(
 
     byte labelLength = packet[pos++];
 
-    // Fim do nome DNS
     if (labelLength == 0) {
       nameTerminated = true;
       break;
@@ -106,7 +103,6 @@ bool parseDNSQuery(
       return false;
     }
 
-    // Validar comprimento da label
     if (
       labelLength > 63 ||
       pos + labelLength > length
@@ -120,7 +116,6 @@ bool parseDNSQuery(
       return false;
     }
 
-    // Separador entre labels
     if (domainLength > 0) {
       if (domainLength + 1 >= domainSize) {
         return false;
@@ -129,29 +124,21 @@ bool parseDNSQuery(
       domain[domainLength++] = '.';
     }
 
-    // Validar espaço disponível
     if (domainLength + labelLength >= domainSize) {
       return false;
     }
 
-    // Copiar label
     for (int i = 0; i < labelLength; i++) {
-      domain[domainLength++] =
-        (char)packet[pos++];
+      domain[domainLength++] = (char)packet[pos++];
     }
   }
 
-  // Exigir terminador e domínio válido
-  if (
-    !nameTerminated ||
-    domainLength == 0
-  ) {
+  if (!nameTerminated || domainLength == 0) {
     return false;
   }
 
   domain[domainLength] = '\0';
 
-  // Verificar se existem QTYPE e QCLASS
   if (pos + 4 > length) {
     return false;
   }
@@ -164,7 +151,7 @@ bool parseDNSQuery(
     ((uint16_t)packet[pos + 2] << 8) |
     packet[pos + 3];
 
-  // Apenas classe IN (Internet)
+  // Apenas classe IN
   if (queryClass != 1) {
     return false;
   }
@@ -194,7 +181,7 @@ bool sendNXDOMAIN(
   memcpy(response, query, questionEnd);
 
   uint16_t queryFlags =
-    (query[2] << 8) | query[3];
+    ((uint16_t)query[2] << 8) | query[3];
 
   uint16_t responseFlags =
     0x8000 |
@@ -279,7 +266,6 @@ bool skipDNSName(
         return false;
       }
 
-      // Guardar posicao depois do ponteiro
       if (nextPosition == -1) {
         nextPosition = pos + 2;
       }
@@ -298,19 +284,147 @@ bool skipDNSName(
       return false;
     }
 
-    // Verificar limites do label
     if (pos + 1 + labelLength > packetLength) {
       return false;
     }
 
     expandedLength += 1 + labelLength;
 
-    // Nome DNS maximo: 255 bytes
     if (expandedLength > 255) {
       return false;
     }
 
     pos += 1 + labelLength;
+  }
+}
+
+// ===== VALIDAR CONTEUDO RDATA =====
+
+bool validateDNSRData(
+  byte* packet,
+  int packetLength,
+  uint16_t recordType,
+  int dataStart,
+  uint16_t dataLength
+) {
+  if (
+    packet == NULL ||
+    dataStart < 0 ||
+    dataStart > packetLength ||
+    dataLength > packetLength - dataStart
+  ) {
+    return false;
+  }
+
+  int dataEnd = dataStart + dataLength;
+  int pos = dataStart;
+
+  switch (recordType) {
+
+    // A - IPv4: 4 bytes
+    case 1:
+      return dataLength == 4;
+
+    // AAAA - IPv6: 16 bytes
+    case 28:
+      return dataLength == 16;
+
+    // NS, CNAME e PTR - nome DNS
+    case 2:
+    case 5:
+    case 12:
+
+      if (!skipDNSName(packet, dataEnd, &pos)) {
+        return false;
+      }
+
+      return pos == dataEnd;
+
+    // MX - Preference + Exchange
+    case 15:
+
+      if (dataLength < 3) return false;
+
+      pos += 2;
+
+      if (!skipDNSName(packet, dataEnd, &pos)) {
+        return false;
+      }
+
+      return pos == dataEnd;
+
+    // SOA - dois nomes + cinco campos de 32 bits
+    case 6:
+
+      if (!skipDNSName(packet, dataEnd, &pos)) {
+        return false;
+      }
+
+      if (!skipDNSName(packet, dataEnd, &pos)) {
+        return false;
+      }
+
+      return pos <= dataEnd && dataEnd - pos == 20;
+
+    // TXT - sequencia de strings
+    case 16:
+
+      if (dataLength == 0) return false;
+
+      while (pos < dataEnd) {
+
+        byte stringLength = packet[pos++];
+
+        if (stringLength > dataEnd - pos) {
+          return false;
+        }
+
+        pos += stringLength;
+      }
+
+      return pos == dataEnd;
+
+    // SRV - Priority + Weight + Port + Target
+    case 33:
+
+      if (dataLength < 7) return false;
+
+      pos += 6;
+
+      if (!skipDNSName(packet, dataEnd, &pos)) {
+        return false;
+      }
+
+      return pos == dataEnd;
+
+    // OPT - opcoes EDNS
+    case 41:
+
+      while (pos < dataEnd) {
+
+        if (dataEnd - pos < 4) {
+          return false;
+        }
+
+        uint16_t optionLength =
+          ((uint16_t)packet[pos + 2] << 8) |
+          packet[pos + 3];
+
+        pos += 4;
+
+        if (optionLength > dataEnd - pos) {
+          return false;
+        }
+
+        pos += optionLength;
+      }
+
+      return pos == dataEnd;
+
+    // Tipos ainda nao suportados:
+    // validar apenas os limites gerais.
+    default:
+      return true;
   }
 }
 
@@ -322,6 +436,7 @@ bool validateDNSRecords(
   int questionEnd
 ) {
   if (
+    response == NULL ||
     responseLength < 12 ||
     questionEnd < 17 ||
     questionEnd > responseLength
@@ -329,16 +444,14 @@ bool validateDNSRecords(
     return false;
   }
 
-  // Ler quantidade de registos
-
   uint16_t answerCount =
-    (response[6] << 8) | response[7];
+    ((uint16_t)response[6] << 8) | response[7];
 
   uint16_t authorityCount =
-    (response[8] << 8) | response[9];
+    ((uint16_t)response[8] << 8) | response[9];
 
   uint16_t additionalCount =
-    (response[10] << 8) | response[11];
+    ((uint16_t)response[10] << 8) | response[11];
 
   uint32_t totalRecords =
     (uint32_t)answerCount +
@@ -347,9 +460,7 @@ bool validateDNSRecords(
 
   int pos = questionEnd;
 
-  // Cada registo precisa de pelo menos:
-  // 1 byte de nome + 10 bytes de campos fixos
-
+  // Cada RR ocupa no minimo 11 bytes
   if (
     totalRecords >
     (uint32_t)(responseLength - pos) / 11
@@ -358,55 +469,50 @@ bool validateDNSRecords(
   }
 
   // Percorrer todos os registos
-
   for (uint32_t i = 0; i < totalRecords; i++) {
 
     // Validar nome do registo
-
-    if (
-      !skipDNSName(
-        response,
-        responseLength,
-        &pos
-      )
-    ) {
+    if (!skipDNSName(response, responseLength, &pos)) {
       return false;
     }
 
     // TYPE + CLASS + TTL + RDLENGTH
     // Total: 10 bytes
-
     if (pos > responseLength - 10) {
       return false;
     }
 
-    // Ler RDLENGTH
+    uint16_t recordType =
+      ((uint16_t)response[pos] << 8) |
+      response[pos + 1];
 
     uint16_t dataLength =
-      (response[pos + 8] << 8) |
+      ((uint16_t)response[pos + 8] << 8) |
       response[pos + 9];
 
     pos += 10;
 
-    // Confirmar que RDATA cabe no pacote
+    // Confirmar limites do RDATA
+    if (dataLength > responseLength - pos) {
+      return false;
+    }
 
-    if (
-      dataLength >
-      responseLength - pos
-    ) {
+    // Validar conteudo do RDATA
+    if (!validateDNSRData(
+      response,
+      responseLength,
+      recordType,
+      pos,
+      dataLength
+    )) {
       return false;
     }
 
     pos += dataLength;
   }
 
-  // O pacote deve terminar depois do ultimo registo
-
-  if (pos != responseLength) {
-    return false;
-  }
-
-  return true;
+  // Nao aceitar bytes extra no final
+  return pos == responseLength;
 }
 
 // ===== VALIDAR RESPOSTA DNS =====
@@ -418,12 +524,15 @@ bool validateDNSResponse(
   int responseLength,
   int questionEnd
 ) {
-  // Validar tamanhos
-  if (queryLength < 12 || responseLength < 12) {
+  if (
+    query == NULL ||
+    response == NULL ||
+    queryLength < 12 ||
+    responseLength < 12
+  ) {
     return false;
   }
 
-  // Verificar limites da pergunta
   if (
     questionEnd < 17 ||
     questionEnd > queryLength ||
@@ -435,9 +544,8 @@ bool validateDNSResponse(
   // O pedido original nao pode ser uma resposta
   if (query[2] & 0x80) return false;
 
-  // O pedido original tem de conter uma pergunta
   uint16_t queryCount =
-    (query[4] << 8) | query[5];
+    ((uint16_t)query[4] << 8) | query[5];
 
   if (queryCount != 1) return false;
 
@@ -455,9 +563,9 @@ bool validateDNSResponse(
     return false;
   }
 
-  // A resposta tem de conter exatamente uma pergunta
+  // A resposta tem de conter uma pergunta
   uint16_t responseCount =
-    (response[4] << 8) | response[5];
+    ((uint16_t)response[4] << 8) | response[5];
 
   if (responseCount != 1) return false;
 
@@ -487,25 +595,36 @@ bool validateDNSResponse(
 
 void connectWiFi() {
   WiFi.mode(WIFI_STA);
-
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   Serial.print("A ligar ao Wi-Fi");
 
-  while (WiFi.status() != WL_CONNECTED) {
+  unsigned long startAttempt = millis();
+
+  while (
+    WiFi.status() != WL_CONNECTED &&
+    millis() - startAttempt < 15000
+  ) {
     delay(500);
     Serial.print(".");
   }
 
-  Serial.println("\nWi-Fi ligado!");
+  if (WiFi.status() == WL_CONNECTED) {
 
-  Serial.print("IP ESP32: ");
-  Serial.println(WiFi.localIP());
+    Serial.println("\nWi-Fi ligado!");
 
-  Serial.print("Gateway: ");
-  Serial.println(WiFi.gatewayIP());
+    Serial.print("IP ESP32: ");
+    Serial.println(WiFi.localIP());
+
+    Serial.print("Gateway: ");
+    Serial.println(WiFi.gatewayIP());
+
+  } else {
+
+    Serial.println("\nWi-Fi indisponivel.");
+    Serial.println("O ESP32 continuara a tentar reconectar.");
+  }
 }
-
 // ===== ESTATISTICAS =====
 
 void printStatistics() {
@@ -529,7 +648,7 @@ void setup() {
   Serial.begin(115200);
   delay(1000);
 
-  Serial.println("\n=== NETSHIELD DNS v0.5 ===");
+  Serial.println("\n=== NETSHIELD DNS v0.6 ===");
 
   connectWiFi();
 
@@ -549,7 +668,7 @@ void setup() {
   Serial.println("Upstream DNS: 1.1.1.1");
   Serial.println("DNS Filter ativo!");
   Serial.println("DNS Cache ativa!");
-  Serial.println("Validacao DNS ativa!");
+  Serial.println("Validacao DNS e RDATA ativa!");
   Serial.println("A aguardar pedidos...");
 }
 
@@ -661,6 +780,21 @@ void processDNS() {
     // Atualizar Transaction ID
     responseBuffer[0] = dnsBuffer[0];
     responseBuffer[1] = dnsBuffer[1];
+
+// Atualizar flags para corresponder ao pedido atual
+  uint16_t queryFlags =
+  ((uint16_t)dnsBuffer[2] << 8) | dnsBuffer[3];
+
+  uint16_t cachedFlags =
+  ((uint16_t)responseBuffer[2] << 8) | responseBuffer[3];
+
+  uint16_t responseFlags =
+  0x8000 |
+  (queryFlags & 0x7910) |
+  (cachedFlags & 0x04AF);
+
+responseBuffer[2] = responseFlags >> 8;
+responseBuffer[3] = responseFlags & 0xFF;
 
     // Atualizar pergunta original
     memcpy(
@@ -865,12 +999,16 @@ void loop() {
 
       Serial.println("Wi-Fi desligado. A tentar reconectar...");
 
-      WiFi.disconnect();
+      if (WiFi.status() != WL_IDLE_STATUS &&
+          WiFi.status() != WL_DISCONNECTED) {
+        WiFi.disconnect(false);
+      }
+
       WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     }
 
-    return;
-  }
+  return;
+}
 
   processDNS();
 }
