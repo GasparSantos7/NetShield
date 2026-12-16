@@ -991,20 +991,18 @@ void loop() {
   if (WiFi.status() != WL_CONNECTED) {
 
     if (
-      millis() - lastWiFiReconnectAttempt >=
-      WIFI_RECONNECT_INTERVAL
+    millis() - lastWiFiReconnectAttempt >=
+    WIFI_RECONNECT_INTERVAL
     ) {
 
-      lastWiFiReconnectAttempt = millis();
+    lastWiFiReconnectAttempt = millis();
 
-      Serial.println("Wi-Fi desligado. A tentar reconectar...");
+    Serial.println("Wi-Fi desligado. A tentar reconectar...");
 
-      if (WiFi.status() != WL_IDLE_STATUS &&
-          WiFi.status() != WL_DISCONNECTED) {
-        WiFi.disconnect(false);
-      }
+    WiFi.disconnect(false, false);
+    delay(100);
 
-      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     }
 
   return;
