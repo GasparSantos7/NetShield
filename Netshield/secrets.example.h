@@ -3,5 +3,5 @@
 
 #define WIFI_SSID "YOUR_WIFI_NAME"
 #define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
-
+const char* API_HOST = "192.168.1.100";
 #endif

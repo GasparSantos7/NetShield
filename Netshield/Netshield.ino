@@ -10,6 +10,9 @@
 // ===== CONFIGURACAO DNS =====
 
 IPAddress DNS_UPSTREAM(1, 1, 1, 1);
+const int API_PORT = 8000;
+const char* API_ENDPOINT = "/api/stats";
+
 
 const uint16_t DNS_PORT = 53;
 
