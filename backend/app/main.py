@@ -1,7 +1,7 @@
 
 from fastapi import FastAPI, Depends, HTTPException
 from sqlalchemy.orm import Session
-
+from sqlalchemy import func
 from app.database import Base, engine, SessionLocal
 from app import models, schemas
 
@@ -40,7 +40,7 @@ def health_check():
     }
 
 
-# Receber estatísticas DNS
+
 
 # Receber estatísticas DNS
 @app.post("/api/stats")
@@ -87,3 +87,41 @@ def get_stats(db: Session = Depends(get_db)):
 
     return stats
 
+
+
+# Resumo geral das estatísticas DNS
+@app.get("/api/stats/summary")
+def get_stats_summary(db: Session = Depends(get_db)):
+
+    summary = db.query(
+        func.coalesce(func.sum(models.DNSStats.total_queries), 0).label("total_queries"),
+        func.coalesce(func.sum(models.DNSStats.allowed_queries), 0).label("allowed_queries"),
+        func.coalesce(func.sum(models.DNSStats.blocked_queries), 0).label("blocked_queries"),
+        func.coalesce(func.sum(models.DNSStats.cache_hits), 0).label("cache_hits"),
+        func.coalesce(func.sum(models.DNSStats.cache_misses), 0).label("cache_misses")
+    ).first()
+
+    total_queries = summary.total_queries
+    blocked_queries = summary.blocked_queries
+
+    if total_queries > 0:
+        block_percentage = round(
+            (blocked_queries / total_queries) * 100, 2
+        )
+    else:
+        block_percentage = 0
+
+    devices_count = (
+        db.query(func.count(func.distinct(models.DNSStats.device_id)))
+        .scalar()
+    )
+
+    return {
+        "total_queries": total_queries,
+        "allowed_queries": summary.allowed_queries,
+        "blocked_queries": blocked_queries,
+        "block_percentage": block_percentage,
+        "cache_hits": summary.cache_hits,
+        "cache_misses": summary.cache_misses,
+        "devices_count": devices_count
+    }
