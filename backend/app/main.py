@@ -41,6 +41,8 @@ def health_check():
 
 
 # Receber estatísticas DNS
+
+# Receber estatísticas DNS
 @app.post("/api/stats")
 def receive_stats(
     stats: schemas.DNSStatsCreate,
@@ -66,9 +68,22 @@ def receive_stats(
             "device_id": new_stats.device_id
         }
 
-    except Exception as error:
+    except Exception:
         db.rollback()
         raise HTTPException(
             status_code=500,
             detail="Failed to save statistics"
         )
+
+
+# Consultar histórico de estatísticas DNS
+@app.get("/api/stats")
+def get_stats(db: Session = Depends(get_db)):
+    stats = (
+        db.query(models.DNSStats)
+        .order_by(models.DNSStats.timestamp.desc())
+        .all()
+    )
+
+    return stats
+
