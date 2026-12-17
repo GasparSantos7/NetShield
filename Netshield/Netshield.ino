@@ -726,6 +726,23 @@ void sendStatsToAPI() {
 
 
 
+void apiStatsTask(void* parameter) {
+
+  while (true) {
+
+    vTaskDelay(pdMS_TO_TICKS(API_INTERVAL));
+
+    if (WiFi.status() == WL_CONNECTED) {
+      sendStatsToAPI();
+    }
+
+  }
+
+}
+
+
+
+
 // ===== SETUP =====
 
 void setup() {
@@ -754,6 +771,16 @@ void setup() {
   Serial.println("DNS Cache ativa!");
   Serial.println("Validacao DNS e RDATA ativa!");
   Serial.println("A aguardar pedidos...");
+
+  xTaskCreate(
+    apiStatsTask,
+    "API Stats Task",
+    8192,
+    NULL,
+    1,
+    NULL
+  );
+  
 }
 
 // ===== PROCESSAR DNS =====
@@ -1026,6 +1053,8 @@ responseBuffer[3] = responseFlags & 0xFF;
     break;
   }
 
+
+
   // ===== DEVOLVER RESPOSTA =====
 
   if (responseSize > 0) {
@@ -1066,6 +1095,8 @@ responseBuffer[3] = responseFlags & 0xFF;
   }
 
   printStatistics();
+
+  
 }
 
 // ===== LOOP =====
