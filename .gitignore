@@ -1,10 +1,31 @@
-# Credenciais privadas
-secrets.h
 
-# Ficheiros temporarios Arduino
+# Secrets
+secrets.h
+.env
+.env.*
+
+# ESP32 / Arduino
 *.bin
 *.elf
+*.hex
 *.map
-
-# Configuracoes locais
 .vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.db
+*.sqlite
+*.sqlite3
+
+# Node / React
+node_modules/
+dist/
+*.local
+
+# IDE / OS
+.idea/
+.DS_Store
+Thumbs.db
