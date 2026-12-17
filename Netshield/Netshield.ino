@@ -12,10 +12,8 @@
 
 IPAddress DNS_UPSTREAM(1, 1, 1, 1);
 
-
 const int API_PORT = 8000;
 const char* API_ENDPOINT = "/api/stats";
-
 
 const uint16_t DNS_PORT = 53;
 
@@ -41,6 +39,47 @@ unsigned long blockedQueries = 0;
 
 unsigned long cacheHits = 0;
 unsigned long cacheMisses = 0;
+
+// Protecao contra acesso simultaneo
+portMUX_TYPE statsMux = portMUX_INITIALIZER_UNLOCKED;
+
+// ===== FUNCOES DE INCREMENTO =====
+
+void incrementTotalQueries() {
+  portENTER_CRITICAL(&statsMux);
+  totalQueries++;
+  portEXIT_CRITICAL(&statsMux);
+}
+
+void incrementSuccessfulQueries() {
+  portENTER_CRITICAL(&statsMux);
+  successfulQueries++;
+  portEXIT_CRITICAL(&statsMux);
+}
+
+void incrementFailedQueries() {
+  portENTER_CRITICAL(&statsMux);
+  failedQueries++;
+  portEXIT_CRITICAL(&statsMux);
+}
+
+void incrementBlockedQueries() {
+  portENTER_CRITICAL(&statsMux);
+  blockedQueries++;
+  portEXIT_CRITICAL(&statsMux);
+}
+
+void incrementCacheHits() {
+  portENTER_CRITICAL(&statsMux);
+  cacheHits++;
+  portEXIT_CRITICAL(&statsMux);
+}
+
+void incrementCacheMisses() {
+  portENTER_CRITICAL(&statsMux);
+  cacheMisses++;
+  portEXIT_CRITICAL(&statsMux);
+}
 
 // ===== ESTATISTICAS API =====
 
@@ -90,10 +129,8 @@ bool parseDNSQuery(
     return false;
   }
 
-  // Confirmar que e um pedido DNS
   if (packet[2] & 0x80) return false;
 
-  // Apenas um pedido DNS
   uint16_t questionCount =
     ((uint16_t)packet[4] << 8) | packet[5];
 
@@ -113,7 +150,6 @@ bool parseDNSQuery(
       break;
     }
 
-    // Rejeitar compression pointers
     if ((labelLength & 0xC0) != 0) {
       return false;
     }
@@ -166,7 +202,6 @@ bool parseDNSQuery(
     ((uint16_t)packet[pos + 2] << 8) |
     packet[pos + 3];
 
-  // Apenas classe IN
   if (queryClass != 1) {
     return false;
   }
@@ -207,7 +242,6 @@ bool sendNXDOMAIN(
   response[2] = responseFlags >> 8;
   response[3] = responseFlags & 0xFF;
 
-  // Limpar contadores de respostas
   response[6] = 0;
   response[7] = 0;
   response[8] = 0;
@@ -249,7 +283,6 @@ bool skipDNSName(
 
     byte labelLength = packet[pos];
 
-    // Fim do nome
     if (labelLength == 0) {
 
       if (nextPosition == -1) {
@@ -261,7 +294,6 @@ bool skipDNSName(
       return true;
     }
 
-    // Compression pointer
     if ((labelLength & 0xC0) == 0xC0) {
 
       if (pos + 1 >= packetLength) {
@@ -272,7 +304,6 @@ bool skipDNSName(
         ((labelLength & 0x3F) << 8) |
         packet[pos + 1];
 
-      // Ponteiro para posicao anterior
       if (
         pointer < 12 ||
         pointer >= pos ||
@@ -290,7 +321,6 @@ bool skipDNSName(
       continue;
     }
 
-    // Bits superiores invalidos
     if (labelLength & 0xC0) {
       return false;
     }
@@ -336,15 +366,12 @@ bool validateDNSRData(
 
   switch (recordType) {
 
-    // A - IPv4: 4 bytes
     case 1:
       return dataLength == 4;
 
-    // AAAA - IPv6: 16 bytes
     case 28:
       return dataLength == 16;
 
-    // NS, CNAME e PTR - nome DNS
     case 2:
     case 5:
     case 12:
@@ -355,7 +382,6 @@ bool validateDNSRData(
 
       return pos == dataEnd;
 
-    // MX - Preference + Exchange
     case 15:
 
       if (dataLength < 3) return false;
@@ -368,7 +394,6 @@ bool validateDNSRData(
 
       return pos == dataEnd;
 
-    // SOA - dois nomes + cinco campos de 32 bits
     case 6:
 
       if (!skipDNSName(packet, dataEnd, &pos)) {
@@ -381,7 +406,6 @@ bool validateDNSRData(
 
       return pos <= dataEnd && dataEnd - pos == 20;
 
-    // TXT - sequencia de strings
     case 16:
 
       if (dataLength == 0) return false;
@@ -399,7 +423,6 @@ bool validateDNSRData(
 
       return pos == dataEnd;
 
-    // SRV - Priority + Weight + Port + Target
     case 33:
 
       if (dataLength < 7) return false;
@@ -412,7 +435,6 @@ bool validateDNSRData(
 
       return pos == dataEnd;
 
-    // OPT - opcoes EDNS
     case 41:
 
       while (pos < dataEnd) {
@@ -436,8 +458,6 @@ bool validateDNSRData(
 
       return pos == dataEnd;
 
-    // Tipos ainda nao suportados:
-    // validar apenas os limites gerais.
     default:
       return true;
   }
@@ -475,7 +495,6 @@ bool validateDNSRecords(
 
   int pos = questionEnd;
 
-  // Cada RR ocupa no minimo 11 bytes
   if (
     totalRecords >
     (uint32_t)(responseLength - pos) / 11
@@ -483,16 +502,12 @@ bool validateDNSRecords(
     return false;
   }
 
-  // Percorrer todos os registos
   for (uint32_t i = 0; i < totalRecords; i++) {
 
-    // Validar nome do registo
     if (!skipDNSName(response, responseLength, &pos)) {
       return false;
     }
 
-    // TYPE + CLASS + TTL + RDLENGTH
-    // Total: 10 bytes
     if (pos > responseLength - 10) {
       return false;
     }
@@ -507,12 +522,10 @@ bool validateDNSRecords(
 
     pos += 10;
 
-    // Confirmar limites do RDATA
     if (dataLength > responseLength - pos) {
       return false;
     }
 
-    // Validar conteudo do RDATA
     if (!validateDNSRData(
       response,
       responseLength,
@@ -526,7 +539,6 @@ bool validateDNSRecords(
     pos += dataLength;
   }
 
-  // Nao aceitar bytes extra no final
   return pos == responseLength;
 }
 
@@ -556,7 +568,6 @@ bool validateDNSResponse(
     return false;
   }
 
-  // O pedido original nao pode ser uma resposta
   if (query[2] & 0x80) return false;
 
   uint16_t queryCount =
@@ -564,27 +575,21 @@ bool validateDNSResponse(
 
   if (queryCount != 1) return false;
 
-  // QR tem de estar ativo
   if (!(response[2] & 0x80)) return false;
 
-  // Rejeitar respostas truncadas
   if (response[2] & 0x02) return false;
 
-  // O bit reservado Z tem de estar a zero
   if (response[3] & 0x40) return false;
 
-  // Comparar Opcode
   if ((response[2] & 0x78) != (query[2] & 0x78)) {
     return false;
   }
 
-  // A resposta tem de conter uma pergunta
   uint16_t responseCount =
     ((uint16_t)response[4] << 8) | response[5];
 
   if (responseCount != 1) return false;
 
-  // Comparar Transaction ID
   if (
     response[0] != query[0] ||
     response[1] != query[1]
@@ -592,7 +597,6 @@ bool validateDNSResponse(
     return false;
   }
 
-  // Comparar QNAME + QTYPE + QCLASS
   if (
     memcmp(
       response + 12,
@@ -641,23 +645,42 @@ void connectWiFi() {
     Serial.println("O ESP32 continuara a tentar reconectar.");
   }
 }
-// ===== ESTATISTICAS =====
+
+// ===== IMPRIMIR ESTATISTICAS =====
 
 void printStatistics() {
+
+  unsigned long currentSuccessful;
+  unsigned long currentFailed;
+  unsigned long currentBlocked;
+  unsigned long currentCacheHits;
+  unsigned long currentCacheMisses;
+
+  portENTER_CRITICAL(&statsMux);
+
+  currentSuccessful = successfulQueries;
+  currentFailed = failedQueries;
+  currentBlocked = blockedQueries;
+  currentCacheHits = cacheHits;
+  currentCacheMisses = cacheMisses;
+
+  portEXIT_CRITICAL(&statsMux);
+
   Serial.printf(
     "Sucessos: %lu | Falhas: %lu | Bloqueados: %lu\n",
-    successfulQueries,
-    failedQueries,
-    blockedQueries
+    currentSuccessful,
+    currentFailed,
+    currentBlocked
   );
 
   Serial.printf(
     "Cache Hits: %lu | Cache Misses: %lu\n",
-    cacheHits,
-    cacheMisses
+    currentCacheHits,
+    currentCacheMisses
   );
 }
 
+// ===== ENVIAR ESTATISTICAS PARA API =====
 
 void sendStatsToAPI() {
 
@@ -666,22 +689,40 @@ void sendStatsToAPI() {
     return;
   }
 
-  // Capturar valores atuais
-  unsigned long currentTotal = totalQueries;
-  unsigned long currentBlocked = blockedQueries;
-  unsigned long currentCacheHits = cacheHits;
-  unsigned long currentCacheMisses = cacheMisses;
+  unsigned long currentTotal;
+  unsigned long currentBlocked;
+  unsigned long currentCacheHits;
+  unsigned long currentCacheMisses;
 
-  // Calcular diferenças desde o último envio
-  unsigned long deltaTotal = currentTotal - lastSentTotalQueries;
-  unsigned long deltaBlocked = currentBlocked - lastSentBlockedQueries;
-  unsigned long deltaCacheHits = currentCacheHits - lastSentCacheHits;
-  unsigned long deltaCacheMisses = currentCacheMisses - lastSentCacheMisses;
+  // Capturar contadores de forma protegida
+  portENTER_CRITICAL(&statsMux);
 
-  // Não enviar se não existirem novos dados
-  if (deltaTotal == 0 &&
-      deltaCacheHits == 0 &&
-      deltaCacheMisses == 0) {
+  currentTotal = totalQueries;
+  currentBlocked = blockedQueries;
+  currentCacheHits = cacheHits;
+  currentCacheMisses = cacheMisses;
+
+  portEXIT_CRITICAL(&statsMux);
+
+  // Calcular diferencas desde o ultimo envio
+  unsigned long deltaTotal =
+    currentTotal - lastSentTotalQueries;
+
+  unsigned long deltaBlocked =
+    currentBlocked - lastSentBlockedQueries;
+
+  unsigned long deltaCacheHits =
+    currentCacheHits - lastSentCacheHits;
+
+  unsigned long deltaCacheMisses =
+    currentCacheMisses - lastSentCacheMisses;
+
+  // Nao enviar se nao existirem novos dados
+  if (
+    deltaTotal == 0 &&
+    deltaCacheHits == 0 &&
+    deltaCacheMisses == 0
+  ) {
     return;
   }
 
@@ -707,24 +748,29 @@ void sendStatsToAPI() {
 
   if (httpCode >= 200 && httpCode < 300) {
 
-    // Atualizar snapshots apenas após envio bem-sucedido
+    // Atualizar snapshots apenas apos envio bem-sucedido
     lastSentTotalQueries = currentTotal;
     lastSentBlockedQueries = currentBlocked;
     lastSentCacheHits = currentCacheHits;
     lastSentCacheMisses = currentCacheMisses;
 
-    Serial.printf("API: Estatisticas enviadas. HTTP %d\n", httpCode);
+    Serial.printf(
+      "API: Estatisticas enviadas. HTTP %d\n",
+      httpCode
+    );
 
   } else {
 
-    Serial.printf("API: Falha no envio. HTTP %d\n", httpCode);
-
+    Serial.printf(
+      "API: Falha no envio. HTTP %d\n",
+      httpCode
+    );
   }
 
   http.end();
 }
 
-
+// ===== TAREFA API =====
 
 void apiStatsTask(void* parameter) {
 
@@ -735,13 +781,8 @@ void apiStatsTask(void* parameter) {
     if (WiFi.status() == WL_CONNECTED) {
       sendStatsToAPI();
     }
-
   }
-
 }
-
-
-
 
 // ===== SETUP =====
 
@@ -772,6 +813,7 @@ void setup() {
   Serial.println("Validacao DNS e RDATA ativa!");
   Serial.println("A aguardar pedidos...");
 
+  // Criar apenas uma tarefa para estatisticas
   xTaskCreate(
     apiStatsTask,
     "API Stats Task",
@@ -780,18 +822,18 @@ void setup() {
     1,
     NULL
   );
-  
 }
 
 // ===== PROCESSAR DNS =====
 
 void processDNS() {
+
   int packetSize = dnsUDP.parsePacket();
 
   if (packetSize <= 0) return;
 
   if (packetSize > sizeof(dnsBuffer)) {
-    failedQueries++;
+    incrementFailedQueries();
     return;
   }
 
@@ -801,7 +843,7 @@ void processDNS() {
   int len = dnsUDP.read(dnsBuffer, sizeof(dnsBuffer));
 
   if (len < 12 || (dnsBuffer[2] & 0x80)) {
-    failedQueries++;
+    incrementFailedQueries();
     return;
   }
 
@@ -822,16 +864,25 @@ void processDNS() {
   );
 
   if (!validQuery) {
-    failedQueries++;
+    incrementFailedQueries();
 
     Serial.println("DNS: Pedido nao suportado ou invalido");
 
     return;
   }
 
-  totalQueries++;
+  incrementTotalQueries();
 
-  Serial.printf("\n=== PEDIDO DNS #%lu ===\n", totalQueries);
+  unsigned long currentQueryNumber;
+
+  portENTER_CRITICAL(&statsMux);
+  currentQueryNumber = totalQueries;
+  portEXIT_CRITICAL(&statsMux);
+
+  Serial.printf(
+    "\n=== PEDIDO DNS #%lu ===\n",
+    currentQueryNumber
+  );
 
   Serial.print("Cliente: ");
   Serial.println(clientIP);
@@ -845,6 +896,7 @@ void processDNS() {
   // ===== MOTOR DE FILTRAGEM =====
 
   if (shouldBlockDomain(domain)) {
+
     Serial.println("Acao: BLOQUEAR");
 
     if (
@@ -855,13 +907,15 @@ void processDNS() {
         questionEnd
       )
     ) {
-      blockedQueries++;
-      successfulQueries++;
+
+      incrementBlockedQueries();
+      incrementSuccessfulQueries();
 
       Serial.println("DNS: NXDOMAIN ENVIADO");
 
     } else {
-      failedQueries++;
+
+      incrementFailedQueries();
 
       Serial.println("DNS: Erro ao enviar NXDOMAIN");
     }
@@ -892,20 +946,20 @@ void processDNS() {
     responseBuffer[0] = dnsBuffer[0];
     responseBuffer[1] = dnsBuffer[1];
 
-// Atualizar flags para corresponder ao pedido atual
-  uint16_t queryFlags =
-  ((uint16_t)dnsBuffer[2] << 8) | dnsBuffer[3];
+    // Atualizar flags
+    uint16_t queryFlags =
+      ((uint16_t)dnsBuffer[2] << 8) | dnsBuffer[3];
 
-  uint16_t cachedFlags =
-  ((uint16_t)responseBuffer[2] << 8) | responseBuffer[3];
+    uint16_t cachedFlags =
+      ((uint16_t)responseBuffer[2] << 8) | responseBuffer[3];
 
-  uint16_t responseFlags =
-  0x8000 |
-  (queryFlags & 0x7910) |
-  (cachedFlags & 0x04AF);
+    uint16_t responseFlags =
+      0x8000 |
+      (queryFlags & 0x7910) |
+      (cachedFlags & 0x04AF);
 
-responseBuffer[2] = responseFlags >> 8;
-responseBuffer[3] = responseFlags & 0xFF;
+    responseBuffer[2] = responseFlags >> 8;
+    responseBuffer[3] = responseFlags & 0xFF;
 
     // Atualizar pergunta original
     memcpy(
@@ -919,19 +973,22 @@ responseBuffer[3] = responseFlags & 0xFF;
       dnsUDP.write(responseBuffer, cachedResponseLength);
 
       if (dnsUDP.endPacket()) {
-        successfulQueries++;
-        cacheHits++;
+
+        incrementSuccessfulQueries();
+        incrementCacheHits();
 
         Serial.println("DNS: CACHE HIT - RESPOSTA ENVIADA");
 
       } else {
-        failedQueries++;
+
+        incrementFailedQueries();
 
         Serial.println("DNS: Erro ao enviar resposta da cache");
       }
 
     } else {
-      failedQueries++;
+
+      incrementFailedQueries();
 
       Serial.println("DNS: Erro ao iniciar resposta da cache");
     }
@@ -941,7 +998,7 @@ responseBuffer[3] = responseFlags & 0xFF;
     return;
   }
 
-  cacheMisses++;
+  incrementCacheMisses();
 
   Serial.println("DNS: CACHE MISS - CONSULTAR UPSTREAM");
 
@@ -956,7 +1013,8 @@ responseBuffer[3] = responseFlags & 0xFF;
   // ===== ENVIAR PARA CLOUDFLARE =====
 
   if (!upstreamUDP.beginPacket(DNS_UPSTREAM, DNS_PORT)) {
-    failedQueries++;
+
+    incrementFailedQueries();
 
     Serial.println("DNS: Erro ao iniciar envio");
 
@@ -968,7 +1026,8 @@ responseBuffer[3] = responseFlags & 0xFF;
   upstreamUDP.write(dnsBuffer, len);
 
   if (!upstreamUDP.endPacket()) {
-    failedQueries++;
+
+    incrementFailedQueries();
 
     Serial.println("DNS: Erro no envio");
 
@@ -996,6 +1055,7 @@ responseBuffer[3] = responseFlags & 0xFF;
     uint16_t responsePort = upstreamUDP.remotePort();
 
     if (available > sizeof(responseBuffer)) {
+
       while (upstreamUDP.available()) {
         upstreamUDP.read();
       }
@@ -1029,6 +1089,7 @@ responseBuffer[3] = responseFlags & 0xFF;
         questionEnd
       )
     ) {
+
       Serial.println("DNS: Cabecalho ou pergunta invalida");
 
       continue;
@@ -1043,6 +1104,7 @@ responseBuffer[3] = responseFlags & 0xFF;
         questionEnd
       )
     ) {
+
       Serial.println("DNS: Estrutura dos registos invalida");
 
       continue;
@@ -1053,13 +1115,11 @@ responseBuffer[3] = responseFlags & 0xFF;
     break;
   }
 
-
-
   // ===== DEVOLVER RESPOSTA =====
 
   if (responseSize > 0) {
 
-    // Tentar guardar resposta na cache
+    // Guardar resposta na cache
     addCachedResponse(
       domain,
       queryType,
@@ -1072,38 +1132,40 @@ responseBuffer[3] = responseFlags & 0xFF;
       dnsUDP.write(responseBuffer, responseSize);
 
       if (dnsUDP.endPacket()) {
-        successfulQueries++;
+
+        incrementSuccessfulQueries();
 
         Serial.println("DNS: RESPOSTA VALIDADA E ENVIADA");
 
       } else {
-        failedQueries++;
+
+        incrementFailedQueries();
 
         Serial.println("DNS: Erro ao devolver resposta");
       }
 
     } else {
-      failedQueries++;
+
+      incrementFailedQueries();
 
       Serial.println("DNS: Erro ao iniciar resposta");
     }
 
   } else {
-    failedQueries++;
+
+    incrementFailedQueries();
 
     Serial.println("DNS: TIMEOUT OU RESPOSTA INVALIDA");
   }
 
   printStatistics();
-
-  
 }
 
 // ===== LOOP =====
 
 void loop() {
 
-    if (WiFi.status() != WL_CONNECTED) {
+  if (WiFi.status() != WL_CONNECTED) {
     return;
   }
 
