@@ -2,6 +2,7 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <string.h>
+#include <HTTPClient.h>
 
 #include "secrets.h"
 #include "DNSFilter.h"
@@ -10,6 +11,8 @@
 // ===== CONFIGURACAO DNS =====
 
 IPAddress DNS_UPSTREAM(1, 1, 1, 1);
+
+
 const int API_PORT = 8000;
 const char* API_ENDPOINT = "/api/stats";
 
@@ -645,6 +648,44 @@ void printStatistics() {
     cacheMisses
   );
 }
+
+void sendStatsToAPI() {
+
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("API: Wi-Fi desligado. Envio cancelado.");
+    return;
+  }
+
+  HTTPClient http;
+
+  String url = "http://" + String(API_HOST) +
+               ":" + String(API_PORT) +
+               String(API_ENDPOINT);
+
+  http.begin(url);
+  http.addHeader("Content-Type", "application/json");
+
+  String json = "{";
+  json += "\"device_id\":\"esp32-netshield\",";
+  json += "\"total_queries\":" + String(totalQueries) + ",";
+  json += "\"allowed_queries\":" + String(totalQueries - blockedQueries) + ",";
+  json += "\"blocked_queries\":" + String(blockedQueries) + ",";
+  json += "\"cache_hits\":" + String(cacheHits) + ",";
+  json += "\"cache_misses\":" + String(cacheMisses);
+  json += "}";
+
+  int httpCode = http.POST(json);
+
+  if (httpCode > 0) {
+    Serial.printf("API: HTTP %d\n", httpCode);
+  } else {
+    Serial.printf("API: Erro no envio: %s\n",
+                  http.errorToString(httpCode).c_str());
+  }
+
+  http.end();
+}
+
 
 // ===== SETUP =====
 
