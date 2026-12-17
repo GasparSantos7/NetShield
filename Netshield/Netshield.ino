@@ -42,6 +42,15 @@ unsigned long blockedQueries = 0;
 unsigned long cacheHits = 0;
 unsigned long cacheMisses = 0;
 
+// ===== ESTATISTICAS API =====
+
+unsigned long lastSentTotalQueries = 0;
+unsigned long lastSentBlockedQueries = 0;
+unsigned long lastSentCacheHits = 0;
+unsigned long lastSentCacheMisses = 0;
+
+const unsigned long API_INTERVAL = 60000;
+
 // ===== TIPOS DNS =====
 
 const char* getDnsType(uint16_t type) {
@@ -649,10 +658,30 @@ void printStatistics() {
   );
 }
 
+
 void sendStatsToAPI() {
 
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("API: Wi-Fi desligado. Envio cancelado.");
+    return;
+  }
+
+  // Capturar valores atuais
+  unsigned long currentTotal = totalQueries;
+  unsigned long currentBlocked = blockedQueries;
+  unsigned long currentCacheHits = cacheHits;
+  unsigned long currentCacheMisses = cacheMisses;
+
+  // Calcular diferenças desde o último envio
+  unsigned long deltaTotal = currentTotal - lastSentTotalQueries;
+  unsigned long deltaBlocked = currentBlocked - lastSentBlockedQueries;
+  unsigned long deltaCacheHits = currentCacheHits - lastSentCacheHits;
+  unsigned long deltaCacheMisses = currentCacheMisses - lastSentCacheMisses;
+
+  // Não enviar se não existirem novos dados
+  if (deltaTotal == 0 &&
+      deltaCacheHits == 0 &&
+      deltaCacheMisses == 0) {
     return;
   }
 
@@ -667,24 +696,34 @@ void sendStatsToAPI() {
 
   String json = "{";
   json += "\"device_id\":\"esp32-netshield\",";
-  json += "\"total_queries\":" + String(totalQueries) + ",";
-  json += "\"allowed_queries\":" + String(totalQueries - blockedQueries) + ",";
-  json += "\"blocked_queries\":" + String(blockedQueries) + ",";
-  json += "\"cache_hits\":" + String(cacheHits) + ",";
-  json += "\"cache_misses\":" + String(cacheMisses);
+  json += "\"total_queries\":" + String(deltaTotal) + ",";
+  json += "\"allowed_queries\":" + String(deltaTotal - deltaBlocked) + ",";
+  json += "\"blocked_queries\":" + String(deltaBlocked) + ",";
+  json += "\"cache_hits\":" + String(deltaCacheHits) + ",";
+  json += "\"cache_misses\":" + String(deltaCacheMisses);
   json += "}";
 
   int httpCode = http.POST(json);
 
-  if (httpCode > 0) {
-    Serial.printf("API: HTTP %d\n", httpCode);
+  if (httpCode >= 200 && httpCode < 300) {
+
+    // Atualizar snapshots apenas após envio bem-sucedido
+    lastSentTotalQueries = currentTotal;
+    lastSentBlockedQueries = currentBlocked;
+    lastSentCacheHits = currentCacheHits;
+    lastSentCacheMisses = currentCacheMisses;
+
+    Serial.printf("API: Estatisticas enviadas. HTTP %d\n", httpCode);
+
   } else {
-    Serial.printf("API: Erro no envio: %s\n",
-                  http.errorToString(httpCode).c_str());
+
+    Serial.printf("API: Falha no envio. HTTP %d\n", httpCode);
+
   }
 
   http.end();
 }
+
 
 
 // ===== SETUP =====
